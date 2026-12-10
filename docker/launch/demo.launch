@@ -1,0 +1,96 @@
+<?xml version="1.0"?>
+<!-- Headless replication demo: ocean_waves world (gzserver only) + ECA A9 AUV (CPU sonar)
+     + geometric tracking controller + voxblox ESDF + online_motion_planner_node + monitor.
+     Planner / voxblox parameters are those of online_motion_planner/launch/online_motion_planner.launch. -->
+<launch>
+  <arg name="x" default="-185"/>
+  <arg name="y" default="55"/>
+  <arg name="z" default="-85"/>
+  <arg name="yaw" default="0"/>
+  <arg name="robot_name" default="eca_a9"/>
+  <!-- vehicle model: CPU ray-sensor substitute (default) or the authors' model with the CUDA NPS
+       sonar (docker/urdf/eca_a9_gpu.urdf.xacro, GPU image docker/Dockerfile.gpu) -->
+  <arg name="model" default="$(env OMP_DOCKER)/urdf/eca_a9_cpu.urdf.xacro"/>
+
+  <!-- ===== world: same as uuv_gazebo_worlds/launch/ocean_waves.launch, gui off ===== -->
+  <include file="$(find gazebo_ros)/launch/empty_world.launch">
+    <arg name="world_name" value="worlds/ocean_waves.world"/>
+    <arg name="paused" value="false"/>
+    <arg name="use_sim_time" value="true"/>
+    <arg name="gui" value="false"/>
+    <arg name="headless" value="true"/>
+    <arg name="debug" value="false"/>
+    <arg name="verbose" value="false"/>
+  </include>
+  <include file="$(find uuv_assistants)/launch/publish_world_ned_frame.launch"/>
+
+  <!-- ===== vehicle (as eca9_a9_upload.launch, but CPU sonar model, no RViz) ===== -->
+  <group ns="$(arg robot_name)">
+    <param name="robot_description"
+           command="$(find xacro)/xacro '$(arg model)'
+                    namespace:=$(arg robot_name) inertial_reference_frame:=world"/>
+    <node name="urdf_spawner" pkg="uuv_descriptions" type="spawn_model" respawn="false" output="screen"
+          args="-urdf -x $(arg x) -y $(arg y) -z $(arg z) -R 0 -P 0 -Y $(arg yaw) -model $(arg robot_name) -param /$(arg robot_name)/robot_description"/>
+    <node name="robot_state_publisher" pkg="robot_state_publisher" type="robot_state_publisher" respawn="true" output="log"/>
+  </group>
+  <include file="$(find uuv_assistants)/launch/message_to_tf.launch">
+    <arg name="namespace" value="$(arg robot_name)"/>
+    <arg name="world_frame" value="world"/>
+    <arg name="child_frame_id" value="/$(arg robot_name)/base_link"/>
+  </include>
+  <include file="$(find eca_a9_control)/launch/start_geometric_tracking_control.launch">
+    <arg name="output2Screen" value="log"/>
+    <arg name="gui_on" value="false"/>
+  </include>
+
+  <!-- ===== mapping + planning: verbatim params of online_motion_planner.launch ===== -->
+  <node name="voxblox_node" pkg="voxblox_ros" type="esdf_server" output="log" args="-alsologtostderr">
+    <remap from="pointcloud" to="/$(arg robot_name)/blueview_m450/point_cloud"/>
+    <param name="use_tf_transforms" value="true"/>
+    <param name="publish_tsdf_map" value="true"/>
+    <param name="publish_esdf_map" value="true"/>
+    <param name="tsdf_voxel_size" value="0.75"/>
+    <param name="tsdf_voxels_per_side" value="16"/>
+    <param name="color_mode" value="color"/>
+    <param name="update_mesh_every_n_sec" value="1.0"/>
+    <param name="method" value="fast"/>
+    <param name="max_ray_length_m" value="50"/>
+    <param name="allow_clear" value="true"/>
+    <param name="verbose" value="false"/>
+    <param name="esdf_max_distance_m" value="5"/>
+    <param name="publish_pointclouds_on_update" value="true"/>
+  </node>
+
+  <node name="online_motion_planner_node" pkg="online_motion_planner" type="online_motion_planner_node" output="screen">
+    <remap from="online_motion_planner_node/esdf_map_in" to="voxblox_node/esdf_map_out"/>
+    <remap from="online_motion_planner_node/tsdf_map_in" to="voxblox_node/tsdf_map_out"/>
+    <param name="use_tf_transforms" value="false"/>
+    <param name="tsdf_voxel_size" value="0.75"/>
+    <param name="tsdf_voxels_per_side" value="16"/>
+    <param name="update_mesh_every_n_sec" value="0.0"/>
+    <param name="publish_traversable" value="true"/>
+    <param name="publish_pointclouds" value="true"/>
+    <param name="esdf_max_distance_m" value="5"/>
+    <param name="robot_name" value="/$(arg robot_name)"/>
+    <param name="planning_horizon" value="40"/>
+    <param name="replan_horizon" value="12.5"/>
+    <param name="replan_time_horizon" value="5"/>
+    <param name="planning_resolution" value="0.85"/>
+    <param name="radius_min" value="17.5"/>
+    <param name="astar_iteration" value="15000"/>
+    <param name="is_z_axis_considered_goal_check" value="false"/>
+    <param name="bound_box_length" value="2"/>
+    <param name="bound_box_width" value="1"/>
+    <param name="bound_box_height" value="1"/>
+    <param name="collision_distance" value="1.5"/>
+    <param name="v_max" value="1.75"/>
+    <param name="a_max" value="0.35"/>
+    <param name="dt" value="0.5"/>
+    <param name="step_min" value="2"/>
+    <param name="collision_radius" value="4"/>
+    <remap from="robot_pose_topic" to="/$(arg robot_name)/ground_truth_to_tf_eca_a9/pose"/>
+    <remap from="detect_info_topic" to="/detect_info"/>
+  </node>
+
+  <!-- the monitor (docker/scripts/omp_demo_monitor.py) is started by run_demo.sh -->
+</launch>

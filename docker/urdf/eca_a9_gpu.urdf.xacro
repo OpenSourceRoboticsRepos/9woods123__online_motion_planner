@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<!-- ECA A9 torpedo AUV for the GPU rerun (docker/Dockerfile.gpu).
+     Same as eca_a9_description/robots/eca_a9_default.urdf.xacro (= eca_a9_woods.urdf.xacro), i.e. the
+     model loaded by the authors' online_motion_planner.launch -> eca9_a9_upload.launch -> upload_eca_a9.launch,
+     with ALL original sensors (eca_a9_sensors_woods.xacro: NPS CUDA multibeam sonar on a BlueView M450
+     depth camera, RGB camera, DVL, IMU, GPS, pose_gt, chemical sensor).  The only addition is a hull
+     contact (bumper) sensor used by the demo monitor to count collisions. -->
+<robot name="eca_a9" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:arg name="debug" default="0"/>
+  <xacro:arg name="namespace" default="eca_a9"/>
+  <xacro:arg name="inertial_reference_frame" default="world"/>
+  <xacro:include filename="$(find eca_a9_description)/urdf/eca_a9_base.xacro"/>
+  <xacro:eca_a9_base
+    namespace="$(arg namespace)"
+    debug="$(arg debug)"
+    inertial_reference_frame="$(arg inertial_reference_frame)"/>
+  <xacro:default_joint_state_publisher namespace="$(arg namespace)" update_rate="50"/>
+
+  <!-- replication addition: hull contact sensor, used by the demo monitor to count collisions -->
+  <gazebo reference="$(arg namespace)/base_link">
+    <sensor name="hull_contact" type="contact">
+      <always_on>true</always_on>
+      <update_rate>50</update_rate>
+      <contact><collision>$(arg namespace)/base_link_collision</collision></contact>
+      <plugin name="hull_bumper" filename="libgazebo_ros_bumper.so">
+        <bumperTopicName>/$(arg namespace)/hull_contacts</bumperTopicName>
+        <frameName>world</frameName>
+      </plugin>
+    </sensor>
+  </gazebo>
+</robot>

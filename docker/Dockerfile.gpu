@@ -1,0 +1,72 @@
+# Online Motion Planner (IROS 2025) -- GPU variant with the authors' original sensor setup
+#
+# Layered on the CPU demo image (root Dockerfile).  Adds what the CPU image leaves out:
+#   * CUDA 11.8 (nvcc, cudart, cuFFT) from NVIDIA's ubuntu2004 apt repository and the
+#     nps_uw_multibeam_sonar package of 9woods123/uuv_sim (CUDA sonar image kernels,
+#     libnps_multibeam_sonar_ros_plugin.so) + marine_acoustic_msgs, compiled for sm_86 (RTX 30xx;
+#     upstream CMake hard-codes -arch=sm_60, patched in the fetched copy);
+#   * headless GPU rendering for Gazebo's depth/RGB cameras: Xvfb provides the X display, and
+#     VirtualGL's EGL back end (vglrun -d egl) renders gzserver's GLX/OGRE calls on the NVIDIA GPU.
+# The vehicle is the authors' eca_a9_default model (all sensors of eca_a9_sensors_woods.xacro,
+# NPS sonar on a 512x114 BlueView M450 depth camera) plus a hull contact sensor
+# (docker/urdf/eca_a9_gpu.urdf.xacro).
+#
+# Build (from the repository root, after the CPU image):
+#   docker build --progress=plain -t osrr/9woods123__online_motion_planner:demo .
+#   docker build --progress=plain -f docker/Dockerfile.gpu -t osrr/9woods123__online_motion_planner:gpu .
+# Run (NVIDIA GPU + nvidia-container-toolkit; prints "[demo] RESULT: PASS|FAIL"):
+#   docker run --rm --name osrr_omp_gpu --gpus all -e NVIDIA_DRIVER_CAPABILITIES=all \
+#       -e ROS_MASTER_URI=http://localhost:11758 -v /tmp/omp_gpu:/out -e RESULTS=/out \
+#       osrr/9woods123__online_motion_planner:gpu
+#   (same options as the CPU demo: GOAL, START, SIM_TIMEOUT, TIMEOUT, REACH_TOL; MODEL selects the urdf)
+ARG BASE=osrr/9woods123__online_motion_planner:demo
+FROM ${BASE}
+
+ENV DEBIAN_FRONTEND=noninteractive
+SHELL ["/bin/bash", "-c"]
+
+# CUDA 11.8 toolkit pieces (+ cuRAND below) (sm_86 capable, gcc 9 compatible) + headless GL tools
+RUN apt-get update && apt-get install -y --no-install-recommends wget gnupg ca-certificates && \
+    wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2004/x86_64/cuda-keyring_1.1-1_all.deb && \
+    dpkg -i cuda-keyring_1.1-1_all.deb && rm cuda-keyring_1.1-1_all.deb && apt-get update && \
+    apt-get install -y --no-install-recommends \
+      cuda-nvcc-11-8 cuda-cudart-dev-11-8 libcufft-dev-11-8 cuda-driver-dev-11-8 \
+      xvfb mesa-utils libegl1 libxtst6 libxv1 libglu1-mesa && \
+    ln -sfn /usr/local/cuda-11.8 /usr/local/cuda && rm -rf /var/lib/apt/lists/*
+ENV PATH=/usr/local/cuda/bin:${PATH} \
+    LD_LIBRARY_PATH=/usr/local/cuda/lib64:${LD_LIBRARY_PATH}
+
+ARG VIRTUALGL_VERSION=3.1.1
+RUN wget -q -O /tmp/vgl.deb \
+      "https://github.com/VirtualGL/virtualgl/releases/download/${VIRTUALGL_VERSION}/virtualgl_${VIRTUALGL_VERSION}_amd64.deb" && \
+    dpkg -i /tmp/vgl.deb && rm /tmp/vgl.deb
+
+# sonar_calculation_cuda.cu also includes curand.h (random speckle noise)
+RUN apt-get update && apt-get install -y --no-install-recommends libcurand-dev-11-8 && rm -rf /var/lib/apt/lists/*
+
+# NPS multibeam sonar + marine_acoustic_msgs from the same uuv_sim commit (sparse partial clone;
+# only the BlueView M450 sensor model is kept from models/)
+ARG UUV_SIM_SHA=98b1aa6102ea1c9b4d68fb4ca7b297f1fdf18875
+WORKDIR /catkin_ws/src
+RUN git init -q uuv_sim_nps && cd uuv_sim_nps && git remote add origin https://github.com/9woods123/uuv_sim.git && \
+    git config core.sparseCheckout true && \
+    git config core.repositoryformatversion 1 && git config extensions.partialClone origin && \
+    printf '%s\n' '/nps_uw_multibeam_sonar/*' '!/nps_uw_multibeam_sonar/models/' \
+      '/nps_uw_multibeam_sonar/models/blueview_m450_nps_multibeam/' '/hydrographic_msgs/' \
+      > .git/info/sparse-checkout && \
+    git fetch -q --depth 1 --filter=blob:none origin $UUV_SIM_SHA && git checkout -q FETCH_HEAD && \
+    rm -rf .git && find . -name package.xml | sort && \
+    sed -i 's/-arch=sm_60/-arch=sm_86/' nps_uw_multibeam_sonar/CMakeLists.txt && \
+    grep -n "arch=" nps_uw_multibeam_sonar/CMakeLists.txt
+
+WORKDIR /catkin_ws
+ARG JOBS=3
+RUN source /opt/ros/noetic/setup.bash && nvcc --version | tail -2 && \
+    catkin build -j${JOBS} -p1 --no-status --summarize marine_acoustic_msgs nps_uw_multibeam_sonar && \
+    ls -la devel/lib/libnps_multibeam_sonar_ros_plugin.so
+
+COPY docker /catkin_ws/src/online_motion_planner_repo/docker
+RUN chmod +x /catkin_ws/src/online_motion_planner_repo/docker/scripts/*.sh /catkin_ws/src/online_motion_planner_repo/docker/scripts/*.py
+ENV NVIDIA_DRIVER_CAPABILITIES=all \
+    MODEL=/catkin_ws/src/online_motion_planner_repo/docker/urdf/eca_a9_gpu.urdf.xacro
+CMD ["/catkin_ws/src/online_motion_planner_repo/docker/scripts/run_demo_gpu.sh"]
